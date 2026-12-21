@@ -61,9 +61,11 @@ You can also run straight from the source tree without installing:
 | Quit everything | `Ctrl+Q` |
 
 Notes have rounded corners and sit on the desktop with transparent corners.
-Notes use the normal-size black arrow, I-beam and edge-resize cursors from
-your desktop theme (no cursor theme changes, no oversized cursors). The text
-insertion caret is dark on light notes and light on the dark note.
+Notes use the normal-size arrow, hand/pointer, I-beam and edge-resize cursors
+from your desktop theme (no cursor theme changes, no oversized cursors). The
+pointer shows a hand over header buttons, color swatches and the delete-bar
+buttons, while the text, resize and empty-header areas keep their own cursors.
+The text insertion caret is dark on light notes and light on the dark note.
 
 Notes reappear on the next launch — including any you hid with `Ctrl+W`.
 Deleting the last note leaves a fresh blank one in its place.

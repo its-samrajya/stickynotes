@@ -193,6 +193,11 @@ class NoteWindow(Gtk.Window):
     # ------------------------------------------------------------------ UI
 
     def _build_ui(self) -> None:
+        self.add_events(
+            Gdk.EventMask.POINTER_MOTION_MASK
+            | Gdk.EventMask.ENTER_NOTIFY_MASK
+            | Gdk.EventMask.LEAVE_NOTIFY_MASK
+        )
         # Outer event box owns the window's own Gdk window, which gives us
         # the 6 px ring around the content for resize hit-testing.
         ring = Gtk.EventBox()
@@ -201,10 +206,12 @@ class NoteWindow(Gtk.Window):
         ring.add_events(
             Gdk.EventMask.BUTTON_PRESS_MASK
             | Gdk.EventMask.POINTER_MOTION_MASK
+            | Gdk.EventMask.ENTER_NOTIFY_MASK
             | Gdk.EventMask.LEAVE_NOTIFY_MASK
         )
         ring.connect("button-press-event", self._on_ring_press)
         ring.connect("motion-notify-event", self._on_ring_motion)
+        ring.connect("enter-notify-event", self._on_pointer_motion)
         ring.connect("leave-notify-event", self._on_ring_leave)
         self.add(ring)
         self._ring = ring
@@ -223,6 +230,15 @@ class NoteWindow(Gtk.Window):
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroller.set_shadow_type(Gtk.ShadowType.NONE)
         scroller.get_style_context().add_class("note-scroll")
+        scroller.add_events(
+            Gdk.EventMask.POINTER_MOTION_MASK
+            | Gdk.EventMask.ENTER_NOTIFY_MASK
+            | Gdk.EventMask.LEAVE_NOTIFY_MASK
+        )
+        scroller.connect("motion-notify-event", self._on_pointer_motion)
+        scroller.connect("enter-notify-event", self._on_pointer_motion)
+        scroller.connect("leave-notify-event", self._on_pointer_leave)
+        self._scroller = scroller
         frame.pack_start(scroller, True, True, 0)
 
         view = Gtk.TextView()
@@ -233,6 +249,14 @@ class NoteWindow(Gtk.Window):
         view.set_bottom_margin(10)
         view.set_accepts_tab(False)
         view.get_style_context().add_class("note-text")
+        view.add_events(
+            Gdk.EventMask.POINTER_MOTION_MASK
+            | Gdk.EventMask.ENTER_NOTIFY_MASK
+            | Gdk.EventMask.LEAVE_NOTIFY_MASK
+        )
+        view.connect("motion-notify-event", self._on_pointer_motion)
+        view.connect("enter-notify-event", self._on_pointer_motion)
+        view.connect("leave-notify-event", self._on_pointer_leave)
         scroller.add(view)
         self.textview = view
 
@@ -247,14 +271,23 @@ class NoteWindow(Gtk.Window):
         # never consumes space (or the minimum size) while hidden.
         frame.pack_start(self._build_delete_bar(), False, False, 0)
         self._install_palette_click_close()
+        self._install_pointer_tracking()
 
     def _build_header(self) -> Gtk.EventBox:
         header = Gtk.EventBox()
         header.set_visible_window(True)
         header.set_size_request(-1, HEADER_HEIGHT)
         header.get_style_context().add_class("note-header")
-        header.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        header.add_events(
+            Gdk.EventMask.BUTTON_PRESS_MASK
+            | Gdk.EventMask.POINTER_MOTION_MASK
+            | Gdk.EventMask.ENTER_NOTIFY_MASK
+            | Gdk.EventMask.LEAVE_NOTIFY_MASK
+        )
         header.connect("button-press-event", self._on_header_press)
+        header.connect("motion-notify-event", self._on_pointer_motion)
+        header.connect("enter-notify-event", self._on_pointer_motion)
+        header.connect("leave-notify-event", self._on_pointer_leave)
         self._header = header
 
         box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=1)
@@ -633,14 +666,26 @@ class NoteWindow(Gtk.Window):
         )
         return True
 
-    def _on_ring_motion(self, _widget, event: Gdk.EventMotion) -> bool:
-        edge = self._edge_at(event.x, event.y)
-        self._set_pointer_cursor(edge[1] if edge else None)
+    def _on_pointer_motion(self, _widget, event) -> bool:
+        self._refresh_cursor_for_event(event)
         return False
 
-    def _on_ring_leave(self, _widget, _event) -> bool:
-        self._set_pointer_cursor(None)
+    def _on_pointer_leave(self, _widget, event) -> bool:
+        self._refresh_cursor_for_event(event)
         return False
+
+    def _on_ring_motion(self, _widget, event: Gdk.EventMotion) -> bool:
+        self._refresh_cursor_for_event(event)
+        return False
+
+    def _on_ring_leave(self, _widget, event) -> bool:
+        self._refresh_cursor_for_event(event)
+        return False
+
+    def _refresh_cursor_for_event(self, event) -> None:
+        rx = getattr(event, "x_root", None) if event is not None else None
+        ry = getattr(event, "y_root", None) if event is not None else None
+        self._refresh_cursor(rx, ry)
 
     def _set_pointer_cursor(self, name: str | None) -> None:
         gdk_window = self._ring.get_window()
@@ -658,8 +703,130 @@ class NoteWindow(Gtk.Window):
         self._apply_cursors()
         return False
 
+    def _install_pointer_tracking(self) -> None:
+        """Update the cursor as the pointer moves over any clickable control."""
+        widgets = [
+            self,
+            self._new_btn,
+            self._color_btn,
+            self._pin_btn,
+            self._delete_btn,
+            *self._swatch_buttons.values(),
+            self._cancel_delete_btn,
+            self._confirm_delete_btn,
+        ]
+        for widget in widgets:
+            if widget is None:
+                continue
+            widget.connect("motion-notify-event", self._on_pointer_motion)
+            widget.connect("enter-notify-event", self._on_pointer_motion)
+            widget.connect("leave-notify-event", self._on_pointer_leave)
+
+    def _pointer_root_position(self):
+        try:
+            display = self.get_display() or Gdk.Display.get_default()
+            if display is None:
+                return None
+            seat = display.get_default_seat()
+            if seat is None:
+                return None
+            pointer = seat.get_pointer()
+            if pointer is None:
+                return None
+            _screen, x, y = pointer.get_position()
+            return float(x), float(y)
+        except Exception:
+            return None
+
+    def _local_from_root(self, root_x: float, root_y: float):
+        gw = self.get_window()
+        if gw is None:
+            return None
+        try:
+            ox, oy = gw.get_root_coords(0, 0)
+        except Exception:
+            try:
+                _ok, ox, oy = gw.get_origin()
+            except Exception:
+                return None
+        return root_x - ox, root_y - oy
+
+    def _clickable_controls(self):
+        controls = [
+            self._new_btn,
+            self._color_btn,
+            self._pin_btn,
+            self._delete_btn,
+        ]
+        if self._color_bar.get_visible():
+            controls.extend(self._swatch_buttons.values())
+        if self._delete_bar.get_visible():
+            controls.extend((self._cancel_delete_btn, self._confirm_delete_btn))
+        return controls
+
+    def _clickable_at(self, x: float, y: float):
+        for control in self._clickable_controls():
+            if control is None or not control.get_mapped():
+                continue
+            coords = control.translate_coordinates(self, 0, 0)
+            if not coords:
+                continue
+            cx, cy = coords[-2], coords[-1]
+            alloc = control.get_allocation()
+            if cx <= x < cx + alloc.width and cy <= y < cy + alloc.height:
+                return control
+        return None
+
+    def _refresh_cursor(self, root_x=None, root_y=None) -> None:
+        """Pick the theme cursor for the window under the given root point.
+
+        Buttons live in shared GdkWindows (the header and the note frame), so
+        the cursor is chosen by hit-testing the controls and applied to the
+        owning window; the text view and resize ring keep their own cursors.
+        """
+        if not self.get_realized():
+            return
+        try:
+            cs = self._cursor_set or cursors.cursor_set()
+        except Exception:
+            return
+        self._cursor_set = cs
+
+        if root_x is None or root_y is None:
+            pos = self._pointer_root_position()
+            if pos is not None:
+                root_x, root_y = pos
+        header_cursor = cs.arrow
+        ring_cursor = cs.arrow
+        if root_x is not None and root_y is not None:
+            local = self._local_from_root(float(root_x), float(root_y))
+            if local is not None:
+                lx, ly = local
+                width, height = self.get_size()
+                if 0 <= lx < width and 0 <= ly < height:
+                    edge = self._edge_at(lx, ly)
+                    if edge is not None:
+                        ring_cursor = cs.resize.get(edge[1], cs.arrow)
+                    else:
+                        control = self._clickable_at(lx, ly)
+                        if control is not None:
+                            if control.get_window() is self._header.get_window():
+                                header_cursor = cs.pointer
+                            else:
+                                ring_cursor = cs.pointer
+        for widget, cursor in (
+            (self._header, header_cursor),
+            (self._ring, ring_cursor),
+        ):
+            gw = widget.get_window()
+            if gw is not None:
+                try:
+                    gw.set_cursor(cursor)
+                except Exception:
+                    pass
+
     def _apply_cursors(self) -> None:
-        """Give this note the theme's normal black arrow, I-beam and resize cursors.
+        """Give this note the theme's normal pointer, I-beam and resize cursors.
 
         The desktop cursor theme is not touched; these standard theme cursors
         are set only on this note's own GdkWindows.
@@ -674,7 +841,7 @@ class NoteWindow(Gtk.Window):
         win = self.get_window()
         if win is not None:
             win.set_cursor(cs.arrow)
-        for widget in (self._ring, self._header):
+        for widget in (self._ring, self._header, getattr(self, "_scroller", None)):
             if widget is None:
                 continue
             gw = widget.get_window()
@@ -746,6 +913,7 @@ class NoteWindow(Gtk.Window):
     def _hide_color_bar(self) -> None:
         if self._color_bar.get_visible():
             self._color_bar.hide()
+            self._refresh_cursor()
 
     def _on_color_clicked(self, _button) -> None:
         if self._color_bar.get_visible():
@@ -754,6 +922,7 @@ class NoteWindow(Gtk.Window):
         self._hide_delete_bar()
         self._sync_swatch_checks()
         self._color_bar.show()
+        self._refresh_cursor()
 
     def _on_swatch_clicked(self, _button, name: str) -> None:
         self.set_color(name)
@@ -801,6 +970,7 @@ class NoteWindow(Gtk.Window):
         self._sync_swatch_checks()
         self._apply_style()
         self._apply_cursors()
+        self._refresh_cursor()
         self.store.save()
 
     def _on_pin_toggled(self, button: Gtk.ToggleButton) -> None:
@@ -833,6 +1003,7 @@ class NoteWindow(Gtk.Window):
     def _hide_delete_bar(self) -> None:
         if self._delete_bar.get_visible():
             self._delete_bar.hide()
+            self._refresh_cursor()
 
     def confirm_delete(self) -> None:
         """Show the small in-note 'Delete? Cancel Delete' bar.
@@ -842,6 +1013,7 @@ class NoteWindow(Gtk.Window):
         """
         self._hide_color_bar()
         self._delete_bar.show()
+        self._refresh_cursor()
 
     def _on_cancel_delete_clicked(self, _button) -> None:
         self._hide_delete_bar()

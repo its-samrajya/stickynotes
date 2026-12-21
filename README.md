@@ -49,22 +49,29 @@ You can also run straight from the source tree without installing:
 
 | Action | How |
 | --- | --- |
-| Move / resize | Drag the header / drag any edge |
+| Move / resize | Drag the header (anywhere except a button) / drag any edge |
 | New note | `+` button or `Ctrl+N` |
-| Change color | Circle swatch button (6 colors) |
+| Change color | Circle swatch button opens a single inline row of 6 round colors; the tick marks the current color |
 | Always on top | Pin button |
-| Delete note | Trash button, then confirm (Cancel is default) |
+| Delete note | Trash button shows an inline `Delete?` bar at the bottom; click `Delete` to remove, or `Cancel` / `Esc` to keep it |
+| Open menu | Three-dots button at the left of the header, or right-click the header |
 | Hide this note | `Ctrl+W` or close (`Alt+F4`) — the note is kept, not deleted |
 | Hide all notes | `Ctrl+W` on each; when none are visible the app exits |
 | Show hidden notes again | Run it again from the app grid or launcher |
 | Quit everything | `Ctrl+Q` |
+
+Notes have rounded corners and sit on the desktop with transparent corners.
+Notes use the normal-size black arrow, I-beam and edge-resize cursors from
+your desktop theme (no cursor theme changes, no oversized cursors). The text
+insertion caret is dark on light notes and light on the dark note.
 
 Notes reappear on the next launch — including any you hid with `Ctrl+W`.
 Deleting the last note leaves a fresh blank one in its place.
 
 ### Start on login
 
-Right-click the header of any note and tick **Start on login**. This writes
+Open the menu with the three-dots button (or right-click the header) and tick
+**Start on login**. This writes
 `~/.config/autostart/stickynotes.desktop`; unticking removes it. Nothing else
 in `~/.config/autostart/` is touched. If the app is installed, the entry runs
 the installed copy; from the source tree it runs `./bin/stickynotes`.
@@ -122,7 +129,8 @@ not left in memory. Delete the notes directory by hand if you want them gone too
 bin/stickynotes       launcher (forces the X11 backend for position restore)
 stickynotes/
   app.py              Gtk.Application: single instance, signals, new/delete, quit policy
-  note_window.py      one borderless note window, colors, header buttons, context menu
+  note_window.py      one borderless rounded note window, colors, header, inline bars
+  cursors.py          normal-size theme arrow / I-beam / resize cursors
   storage.py          Note model + atomic JSON store with corruption quarantine
   autostart.py        ~/.config/autostart/stickynotes.desktop enable/disable
   paths.py            XDG paths and STICKYNOTES_DATA_DIR override

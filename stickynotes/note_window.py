@@ -26,7 +26,7 @@ gi.require_version("Gtk", "3.0")
 
 from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
-from . import autostart  # noqa: E402
+from . import autostart, cursors  # noqa: E402
 from .storage import (  # noqa: E402
     COLORS,
     DEFAULT_COLOR,
@@ -38,8 +38,11 @@ from .storage import (  # noqa: E402
 )
 
 GRIP = 6                # thickness of the resize ring, in pixels
+CORNER_RADIUS = 10      # rounded outer corners of the note
 HEADER_HEIGHT = 28      # slim drag bar
 BUTTON_SIZE = 24        # header buttons
+PALETTE_BUTTON = 20     # one colour swatch button in the inline row
+PALETTE_DOT = 16        # the round colour dot inside that button
 SAVE_DELAY_MS = 500     # debounce for text and geometry writes
 SETTLE_TRIES = 6        # frames to wait for the WM to honour our position
 
@@ -92,17 +95,6 @@ _RESIZE_EDGES = {
     ("r", "b"): (Gdk.WindowEdge.SOUTH_EAST, "se-resize"),
 }
 
-_cursors: dict[str, Gdk.Cursor] = {}
-
-
-def _cursor(name: str) -> Gdk.Cursor | None:
-    cursor = _cursors.get(name)
-    if cursor is None:
-        cursor = Gdk.Cursor.new_from_name(Gdk.Display.get_default(), name)
-        _cursors[name] = cursor
-    return cursor
-
-
 def _rgba(hex_color: str, alpha: float) -> str:
     value = hex_color.lstrip("#")
     red, green, blue = (int(value[i : i + 2], 16) for i in (0, 2, 4))
@@ -142,10 +134,10 @@ class NoteWindow(Gtk.Window):
         self._on_delete = on_delete
 
         self._save_timeout = 0
-        self._delete_dialog: Gtk.MessageDialog | None = None
         self._header_menu: Gtk.Menu | None = None
         self._autostart_item: Gtk.CheckMenuItem | None = None
         self._menu_syncing = False
+        self._cursor_set: cursors.CursorSet | None = None
         self._placed = False   # position has been applied after mapping
         self._settling = True  # ignore geometry events until placement settles
 
@@ -160,6 +152,20 @@ class NoteWindow(Gtk.Window):
             self.set_wmclass("stickynotes", "StickyNotes")
         except Exception:
             pass
+
+        # Rounded corners need a real alpha channel.  On a composited screen
+        # (GNOME/Wayland with XWayland) the toplevel gets an RGBA visual and
+        # its CSS background is transparent, so only the rounded paper shape
+        # is painted and the desktop shows through the corners -- no black or
+        # square backdrop.  Without a compositor we fall back to an opaque
+        # square window so there is never a black hole behind the note.
+        self._rgba = False
+        screen = self.get_screen() or Gdk.Screen.get_default()
+        if screen is not None and screen.is_composited():
+            visual = screen.get_rgba_visual()
+            if visual is not None:
+                self.set_visual(visual)
+                self._rgba = True
 
         # Every selector in this note's stylesheet is prefixed with a class
         # unique to this window.  GTK 3 only cascades a provider added to a
@@ -209,6 +215,7 @@ class NoteWindow(Gtk.Window):
         ring.add(frame)
 
         frame.pack_start(self._build_header(), False, False, 0)
+        frame.pack_start(self._build_color_bar(), False, False, 0)
 
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -233,6 +240,11 @@ class NoteWindow(Gtk.Window):
         buffer.connect("changed", self._on_text_changed)
         self.buffer = buffer
 
+        # The delete confirmation lives inside the note as a compact bottom
+        # bar instead of a modal dialog.  It stays hidden until needed and
+        # never consumes space (or the minimum size) while hidden.
+        frame.pack_start(self._build_delete_bar(), False, False, 0)
+
     def _build_header(self) -> Gtk.EventBox:
         header = Gtk.EventBox()
         header.set_visible_window(True)
@@ -242,18 +254,21 @@ class NoteWindow(Gtk.Window):
         header.connect("button-press-event", self._on_header_press)
         self._header = header
 
-        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
-        box.set_margin_start(8)
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=1)
+        box.set_margin_start(6)
         box.set_margin_end(2)
         header.add(box)
         self._header_box = box
 
-        grip = Gtk.Label(label="\u00b7\u00b7\u00b7")
-        grip.get_style_context().add_class("note-grip")
-        grip.set_valign(Gtk.Align.CENTER)
-        box.pack_start(grip, False, False, 0)
+        # The three dots are a real button now; everything else on the
+        # header still starts a window move on primary-button press.
+        self._menu_btn = self._header_button(
+            "view-more-symbolic", "\u22ef", "Menu", self._on_menu_clicked
+        )
+        self._menu_btn.get_style_context().add_class("note-menu-btn")
+        box.pack_start(self._menu_btn, False, False, 0)
 
-        # Empty, expanding drag area between the grip and the buttons.
+        # Empty, expanding drag area between the menu button and the buttons.
         box.pack_start(Gtk.Box(), True, True, 0)
 
         self._new_btn = self._header_button(
@@ -270,8 +285,6 @@ class NoteWindow(Gtk.Window):
         self._sync_swatch_class()
         self._color_btn.add(self._color_swatch)
         box.pack_start(self._color_btn, False, False, 0)
-
-        self._color_popover = self._build_color_popover()
 
         self._pin_btn = Gtk.ToggleButton()
         self._pin_btn.set_relief(Gtk.ReliefStyle.NONE)
@@ -305,39 +318,111 @@ class NoteWindow(Gtk.Window):
         button.connect("clicked", callback)
         return button
 
-    def _build_color_popover(self) -> Gtk.Popover:
-        popover = Gtk.Popover()
-        popover.set_position(Gtk.PositionType.BOTTOM)
-        popover.get_style_context().add_class("note-popover")
-
-        grid = Gtk.Grid()
-        grid.set_row_spacing(4)
-        grid.set_column_spacing(4)
-        grid.set_margin_start(6)
-        grid.set_margin_end(6)
-        grid.set_margin_top(6)
-        grid.set_margin_bottom(6)
+    def _build_color_bar(self) -> Gtk.Box:
+        """Inline row of six round swatches; hidden until the color button."""
+        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        bar.set_halign(Gtk.Align.CENTER)
+        bar.set_margin_top(4)
+        bar.set_margin_bottom(2)
+        bar.get_style_context().add_class("color-bar")
+        self._color_bar = bar
         self._swatch_buttons: dict[str, Gtk.Button] = {}
-        for index, name in enumerate(COLORS):
-            swatch = Gtk.Box()
-            swatch.set_size_request(22, 22)
-            style = swatch.get_style_context()
+        self._swatch_checks: dict[str, Gtk.Image] = {}
+
+        for name in COLORS:
+            button = Gtk.Button()
+            button.set_relief(Gtk.ReliefStyle.NONE)
+            button.set_can_focus(False)
+            button.set_size_request(PALETTE_BUTTON, PALETTE_BUTTON)
+            button.set_tooltip_text(SCHEMES[name]["label"])
+            button.get_style_context().add_class("pal-btn")
+
+            overlay = Gtk.Overlay()
+            dot = Gtk.Box()
+            dot.set_size_request(PALETTE_DOT, PALETTE_DOT)
+            dot.set_halign(Gtk.Align.CENTER)
+            dot.set_valign(Gtk.Align.CENTER)
+            style = dot.get_style_context()
             style.add_class("swatch")
-            style.add_class("pop-swatch")
+            style.add_class("pal-swatch")
             style.add_class(f"swatch-{name}")
+            overlay.add(dot)
 
-            cell = Gtk.Button()
-            cell.set_relief(Gtk.ReliefStyle.NONE)
-            cell.set_can_focus(False)
-            cell.set_tooltip_text(SCHEMES[name]["label"])
-            cell.get_style_context().add_class("swatch-btn")
-            cell.add(swatch)
-            cell.connect("clicked", self._on_swatch_clicked, name)
-            self._swatch_buttons[name] = cell
-            grid.attach(cell, index % 3, index // 3, 1, 1)
+            check = Gtk.Image.new_from_icon_name(
+                "object-select-symbolic", Gtk.IconSize.MENU
+            )
+            check.set_pixel_size(11)
+            check.set_halign(Gtk.Align.CENTER)
+            check.set_valign(Gtk.Align.CENTER)
+            check.get_style_context().add_class("pal-check")
+            check.get_style_context().add_class(f"check-{name}")
+            check.set_no_show_all(True)
+            overlay.add_overlay(check)
 
-        popover.add(grid)
-        return popover
+            button.add(overlay)
+            button.connect("clicked", self._on_swatch_clicked, name)
+            bar.pack_start(button, False, False, 0)
+            self._swatch_buttons[name] = button
+            self._swatch_checks[name] = check
+
+        # Show the children once while the bar itself is still allowed to be
+        # shown, then hide the bar and opt it out of the parent's show_all().
+        # Opening it later is just bar.show(): a plain show_all() would skip
+        # the bar itself because of no_show_all and also re-reveal all ticks.
+        bar.show_all()
+        bar.hide()
+        bar.set_no_show_all(True)
+        self._sync_swatch_checks()
+        return bar
+
+    def _sync_swatch_checks(self) -> None:
+        """Show the tick only on the note's current colour swatch."""
+        for name, check in self._swatch_checks.items():
+            check.set_visible(name == self.note.color)
+
+    def _build_delete_bar(self) -> Gtk.Box:
+        """Compact in-note confirmation bar: 'Delete?  Cancel  Delete'."""
+        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=3)
+        bar.set_margin_start(4)
+        bar.set_margin_end(4)
+        bar.set_margin_top(2)
+        bar.set_margin_bottom(4)
+        bar.get_style_context().add_class("confirm-bar")
+        self._delete_bar = bar
+
+        label = Gtk.Label(label="Delete?")
+        label.set_xalign(0.0)
+        label.set_hexpand(True)
+        label.set_valign(Gtk.Align.CENTER)
+        label.get_style_context().add_class("confirm-label")
+        bar.pack_start(label, True, True, 0)
+
+        cancel = Gtk.Button(label="Cancel")
+        cancel.set_relief(Gtk.ReliefStyle.NONE)
+        cancel.set_can_focus(False)
+        cancel.set_valign(Gtk.Align.CENTER)
+        cancel.get_style_context().add_class("confirm-btn")
+        cancel.connect("clicked", self._on_cancel_delete_clicked)
+        bar.pack_start(cancel, False, False, 0)
+        self._cancel_delete_btn = cancel
+
+        confirm = Gtk.Button(label="Delete")
+        confirm.set_relief(Gtk.ReliefStyle.NONE)
+        confirm.set_can_focus(False)
+        confirm.set_valign(Gtk.Align.CENTER)
+        style = confirm.get_style_context()
+        style.add_class("confirm-btn")
+        style.add_class("confirm-delete")
+        confirm.connect("clicked", self._on_confirm_delete_clicked)
+        bar.pack_start(confirm, False, False, 0)
+        self._confirm_delete_btn = confirm
+
+        # Prime children once, hide the bar, and keep window.show_all() from
+        # bringing it back; confirm_delete() shows it with bar.show().
+        bar.show_all()
+        bar.hide()
+        bar.set_no_show_all(True)
+        return bar
 
     def _sync_swatch_class(self) -> None:
         context = self._color_swatch.get_style_context()
@@ -356,11 +441,34 @@ class NoteWindow(Gtk.Window):
             f"{scope} .swatch-{name} {{ background-color: {spec['bg']}; border: 1px solid {spec['border']}; }}"
             for name, spec in SCHEMES.items()
         )
+        check_rules = "\n".join(
+            f"{scope} .pal-check.check-{name} {{ color: {spec['fg']}; }}"
+            for name, spec in SCHEMES.items()
+        )
+        inner_radius = max(0, CORNER_RADIUS - GRIP)
+        window_bg = "transparent" if self._rgba else scheme["bg"]
         return f"""
-        window{scope} {{ background-color: {scheme['bg']}; }}
-        {scope} .note-frame {{ background-color: {scheme['bg']}; }}
-        {scope} .note-header {{ background-color: {scheme['header']}; }}
-        {scope} .note-grip {{ color: {fg}; opacity: 0.35; }}
+        window{scope} {{
+            background-color: {window_bg};
+            background-image: none;
+            border: none;
+            box-shadow: none;
+        }}
+        {scope} .note-frame {{
+            background-color: {scheme['bg']};
+            background-image: none;
+            border: none;
+            box-shadow: none;
+            border-radius: {CORNER_RADIUS}px;
+        }}
+        {scope} .note-header {{
+            background-color: {scheme['header']};
+            background-image: none;
+            border: none;
+            box-shadow: none;
+            border-top-left-radius: {inner_radius}px;
+            border-top-right-radius: {inner_radius}px;
+        }}
 
         {scope} .note-btn {{
             color: {fg};
@@ -386,6 +494,7 @@ class NoteWindow(Gtk.Window):
             background-color: transparent;
             background-image: none;
             color: {fg};
+            caret-color: {fg};
             border: none;
         }}
         {scope} .note-text text selection {{ background-color: {SELECTION['bg']}; color: {SELECTION['fg']}; }}
@@ -393,18 +502,48 @@ class NoteWindow(Gtk.Window):
         {scope} .swatch {{ border-radius: 99px; }}
         {scope} .btn-swatch {{ min-width: 14px; min-height: 14px; }}
         {scope} .swatch.btn-swatch {{ border: 1px solid {_rgba(fg, 0.6)}; }}
-        {scope} .pop-swatch {{ min-width: 22px; min-height: 22px; }}
-        {scope} .swatch-btn {{
-            padding: 3px;
+        {swatch_rules}
+
+        {scope} .color-bar {{ background-color: transparent; }}
+        {scope} .pal-btn {{
+            padding: 2px;
             min-width: 0;
             min-height: 0;
             background-image: none;
             background-color: transparent;
             border: none;
+            border-radius: 99px;
             box-shadow: none;
+            -gtk-icon-shadow: none;
         }}
-        {scope} .swatch-btn:hover {{ background-color: rgba(128,128,128,0.28); }}
-        {swatch_rules}
+        {scope} .pal-btn:hover {{ background-color: rgba(128,128,128,0.30); }}
+        {scope} .pal-swatch {{ min-width: {PALETTE_DOT}px; min-height: {PALETTE_DOT}px; }}
+        {scope} .pal-check {{ -gtk-icon-shadow: none; }}
+        {check_rules}
+
+        {scope} .confirm-bar {{ background-color: transparent; }}
+        {scope} .confirm-label {{ color: {fg}; font-size: 11px; font-weight: 600; }}
+        {scope} .confirm-btn {{
+            color: {fg};
+            background-image: none;
+            background-color: {scheme['header']};
+            border: 1px solid {scheme['border']};
+            border-radius: 6px;
+            box-shadow: none;
+            padding: 2px 5px;
+            min-width: 0;
+            min-height: 0;
+            font-size: 11px;
+            -gtk-icon-shadow: none;
+        }}
+        {scope} .confirm-btn label {{ font-size: 11px; }}
+        {scope} .confirm-btn:hover {{ background-color: {scheme['hover']}; }}
+        {scope} .confirm-delete {{
+            color: #FFFFFF;
+            background-color: #C01C28;
+            border-color: #A51D2D;
+        }}
+        {scope} .confirm-delete:hover {{ background-color: #D6273A; }}
         """
 
     def _apply_style(self) -> None:
@@ -416,11 +555,6 @@ class NoteWindow(Gtk.Window):
                 screen, self._css, Gtk.STYLE_PROVIDER_PRIORITY_USER
             )
             self._css_installed = True
-            # The popover lives in its own GdkWindow; if it is not a widget
-            # descendant of the note it needs the provider on its context too.
-            self._color_popover.get_style_context().add_provider(
-                self._css, Gtk.STYLE_PROVIDER_PRIORITY_USER
-            )
 
     # ------------------------------------------------------------ dragging
 
@@ -437,10 +571,19 @@ class NoteWindow(Gtk.Window):
             return True
         return False
 
+    def _on_menu_clicked(self, button: Gtk.Button) -> None:
+        menu = self._build_header_menu()
+        if hasattr(menu, "popup_at_widget"):
+            menu.popup_at_widget(
+                button, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, None
+            )
+        else:  # very old GTK 3
+            menu.popup(None, None, None, None, 0, Gtk.get_current_event_time())
+
     # ---------------------------------------------------- header context menu
 
     def _build_header_menu(self) -> Gtk.Menu:
-        """Right-click menu on the header: currently just the autostart toggle."""
+        """Header menu: currently the 'Start on login' autostart toggle."""
         self._menu_syncing = True
         try:
             menu = Gtk.Menu()
@@ -513,9 +656,42 @@ class NoteWindow(Gtk.Window):
         if gdk_window is None:
             return
         try:
-            gdk_window.set_cursor(_cursor(name) if name else None)
+            cs = self._cursor_set or cursors.cursor_set()
+            gdk_window.set_cursor(cs.resize.get(name, cs.arrow) if name else cs.arrow)
         except Exception:
             pass
+
+    # ------------------------------------------------------------ cursors
+
+    def _install_cursors(self) -> bool:
+        self._apply_cursors()
+        return False
+
+    def _apply_cursors(self) -> None:
+        """Give this note the theme's normal black arrow, I-beam and resize cursors.
+
+        The desktop cursor theme is not touched; these standard theme cursors
+        are set only on this note's own GdkWindows.
+        """
+        if not self.get_realized():
+            return
+        try:
+            cs = cursors.cursor_set()
+        except Exception:
+            return
+        self._cursor_set = cs
+        win = self.get_window()
+        if win is not None:
+            win.set_cursor(cs.arrow)
+        for widget in (self._ring, self._header):
+            if widget is None:
+                continue
+            gw = widget.get_window()
+            if gw is not None:
+                gw.set_cursor(cs.arrow)
+        text_window = self.textview.get_window(Gtk.TextWindowType.TEXT)
+        if text_window is not None:
+            text_window.set_cursor(cs.ibeam)
 
     # -------------------------------------------------------- placement
 
@@ -523,6 +699,7 @@ class NoteWindow(Gtk.Window):
         if not self._placed:
             self._placed = True
             GLib.idle_add(self._place_window, 0)
+        GLib.idle_add(self._install_cursors)
         return False
 
     def _place_window(self, attempt: int) -> bool:
@@ -575,24 +752,25 @@ class NoteWindow(Gtk.Window):
         if self._on_new is not None:
             self._on_new(self)
 
-    def _on_color_clicked(self, button) -> None:
-        if self._color_popover.get_visible():
-            self._color_popover.popdown()
+    def _on_color_clicked(self, _button) -> None:
+        if self._color_bar.get_visible():
+            self._color_bar.hide()
             return
-        self._color_popover.set_relative_to(button)
-        self._color_popover.show_all()
-        self._color_popover.popup()
+        self._hide_delete_bar()
+        self._sync_swatch_checks()
+        self._color_bar.show()
 
     def _on_swatch_clicked(self, _button, name: str) -> None:
         self.set_color(name)
-        self._color_popover.popdown()
 
     def set_color(self, color: str) -> None:
         if color not in SCHEMES or color == self.note.color:
             return
         self.note.color = color
         self._sync_swatch_class()
+        self._sync_swatch_checks()
         self._apply_style()
+        self._apply_cursors()
         self.store.save()
 
     def _on_pin_toggled(self, button: Gtk.ToggleButton) -> None:
@@ -606,33 +784,26 @@ class NoteWindow(Gtk.Window):
     def _on_delete_clicked(self, _button) -> None:
         self.confirm_delete()
 
-    def confirm_delete(self) -> None:
-        """Ask before deleting; the actual removal is the app's job."""
-        if self._delete_dialog is not None:
-            self._delete_dialog.present()
-            return
-        dialog = Gtk.MessageDialog(
-            transient_for=self,
-            modal=True,
-            message_type=Gtk.MessageType.QUESTION,
-            buttons=Gtk.ButtonsType.NONE,
-            text="Delete this note?",
-        )
-        dialog.format_secondary_text(
-            "Its text will be removed permanently. This cannot be undone."
-        )
-        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
-        delete_button = dialog.add_button("Delete", Gtk.ResponseType.YES)
-        delete_button.get_style_context().add_class("destructive-action")
-        dialog.set_default_response(Gtk.ResponseType.CANCEL)
-        dialog.connect("response", self._on_delete_response)
-        self._delete_dialog = dialog
-        dialog.show_all()
+    def _hide_delete_bar(self) -> None:
+        if self._delete_bar.get_visible():
+            self._delete_bar.hide()
 
-    def _on_delete_response(self, dialog: Gtk.MessageDialog, response: int) -> None:
-        self._delete_dialog = None
-        dialog.destroy()
-        if response == Gtk.ResponseType.YES and self._on_delete is not None:
+    def confirm_delete(self) -> None:
+        """Show the small in-note 'Delete? Cancel Delete' bar.
+
+        The actual removal stays the app's job and only happens if the
+        Delete button is clicked; Cancel or Escape just hides the bar.
+        """
+        if self._color_bar.get_visible():
+            self._color_bar.hide()
+        self._delete_bar.show()
+
+    def _on_cancel_delete_clicked(self, _button) -> None:
+        self._hide_delete_bar()
+
+    def _on_confirm_delete_clicked(self, _button) -> None:
+        self._hide_delete_bar()
+        if self._on_delete is not None:
             self._on_delete(self)
 
     # ----------------------------------------------------------- auto-save
@@ -703,9 +874,17 @@ class NoteWindow(Gtk.Window):
 
     def _on_key(self, _widget, event: Gdk.EventKey) -> bool:
         state = event.state & Gtk.accelerator_get_default_mod_mask()
+        keyval = Gdk.keyval_to_lower(event.keyval)
+        if state == 0 and keyval == Gdk.KEY_Escape:
+            if self._delete_bar.get_visible():
+                self._hide_delete_bar()
+                return True
+            if self._color_bar.get_visible():
+                self._color_bar.hide()
+                return True
+            return False
         if state != Gdk.ModifierType.CONTROL_MASK:
             return False
-        keyval = Gdk.keyval_to_lower(event.keyval)
         if keyval == Gdk.KEY_n and self._on_new is not None:
             self._on_new(self)
             return True

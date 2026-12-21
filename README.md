@@ -51,10 +51,10 @@ You can also run straight from the source tree without installing:
 | --- | --- |
 | Move / resize | Drag the header (anywhere except a button) / drag any edge |
 | New note | `+` button or `Ctrl+N` |
-| Change color | Circle swatch button opens a single inline row of 6 round colors; the tick marks the current color |
+| Change color | Circle swatch button opens a single inline row of 6 round colors; the tick marks the current color. The row closes after picking a color, clicking anywhere else in the note, pressing `Esc`, or switching to another window |
 | Always on top | Pin button |
-| Delete note | Trash button shows an inline `Delete?` bar at the bottom; click `Delete` to remove, or `Cancel` / `Esc` to keep it |
-| Open menu | Three-dots button at the left of the header, or right-click the header |
+| Delete note | Trash button deletes an empty note (or one containing only spaces/newlines) immediately; if it has text, shows an inline `Delete?` bar at the bottom — click `Delete` to remove, or `Cancel` / `Esc` to keep it |
+| Open menu | Right-click the header |
 | Hide this note | `Ctrl+W` or close (`Alt+F4`) — the note is kept, not deleted |
 | Hide all notes | `Ctrl+W` on each; when none are visible the app exits |
 | Show hidden notes again | Run it again from the app grid or launcher |
@@ -70,8 +70,7 @@ Deleting the last note leaves a fresh blank one in its place.
 
 ### Start on login
 
-Open the menu with the three-dots button (or right-click the header) and tick
-**Start on login**. This writes
+Right-click the header and tick **Start on login**. This writes
 `~/.config/autostart/stickynotes.desktop`; unticking removes it. Nothing else
 in `~/.config/autostart/` is touched. If the app is installed, the entry runs
 the installed copy; from the source tree it runs `./bin/stickynotes`.

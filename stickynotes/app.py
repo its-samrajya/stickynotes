@@ -7,7 +7,8 @@ exits immediately.
 
 Quit policy: notes are only ever hidden, never destroyed, so closing a note
 or quitting the app cannot lose data.  The one deliberate exception is
-Delete in a note's header, which asks first.  When no note is visible
+Delete in a note's header: a blank note is removed immediately, while a note
+with text asks first.  When no note is visible
 anymore the process exits instead of lingering invisibly; the next launch
 reads everything back from disk.
 """

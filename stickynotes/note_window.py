@@ -186,6 +186,8 @@ class NoteWindow(Gtk.Window):
         self.connect("configure-event", self._on_configure)
         self.connect("map-event", self._on_map)
         self.connect("key-press-event", self._on_key)
+        self.connect("focus-out-event", self._on_focus_out)
+        self.connect("notify::is-active", self._on_active_changed)
         self.connect("destroy", self._on_destroy)
 
     # ------------------------------------------------------------------ UI
@@ -244,6 +246,7 @@ class NoteWindow(Gtk.Window):
         # bar instead of a modal dialog.  It stays hidden until needed and
         # never consumes space (or the minimum size) while hidden.
         frame.pack_start(self._build_delete_bar(), False, False, 0)
+        self._install_palette_click_close()
 
     def _build_header(self) -> Gtk.EventBox:
         header = Gtk.EventBox()
@@ -260,15 +263,8 @@ class NoteWindow(Gtk.Window):
         header.add(box)
         self._header_box = box
 
-        # The three dots are a real button now; everything else on the
-        # header still starts a window move on primary-button press.
-        self._menu_btn = self._header_button(
-            "view-more-symbolic", "\u22ef", "Menu", self._on_menu_clicked
-        )
-        self._menu_btn.get_style_context().add_class("note-menu-btn")
-        box.pack_start(self._menu_btn, False, False, 0)
-
-        # Empty, expanding drag area between the menu button and the buttons.
+        # Empty, expanding drag area before the buttons; right-clicking
+        # anywhere on the header opens the menu.
         box.pack_start(Gtk.Box(), True, True, 0)
 
         self._new_btn = self._header_button(
@@ -561,6 +557,7 @@ class NoteWindow(Gtk.Window):
     def _on_header_press(self, _widget, event: Gdk.EventButton) -> bool:
         if event.type != Gdk.EventType.BUTTON_PRESS:
             return False
+        self._hide_color_bar()
         if event.button == 1:
             self.begin_move_drag(
                 event.button, int(event.x_root), int(event.y_root), event.time
@@ -570,15 +567,6 @@ class NoteWindow(Gtk.Window):
             self._show_header_menu(event)
             return True
         return False
-
-    def _on_menu_clicked(self, button: Gtk.Button) -> None:
-        menu = self._build_header_menu()
-        if hasattr(menu, "popup_at_widget"):
-            menu.popup_at_widget(
-                button, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, None
-            )
-        else:  # very old GTK 3
-            menu.popup(None, None, None, None, 0, Gtk.get_current_event_time())
 
     # ---------------------------------------------------- header context menu
 
@@ -632,7 +620,10 @@ class NoteWindow(Gtk.Window):
         return _RESIZE_EDGES.get((horiz, vert))
 
     def _on_ring_press(self, _widget, event: Gdk.EventButton) -> bool:
-        if event.button != 1 or event.type != Gdk.EventType.BUTTON_PRESS:
+        if event.type != Gdk.EventType.BUTTON_PRESS:
+            return False
+        self._hide_color_bar()
+        if event.button != 1:
             return False
         edge = self._edge_at(event.x, event.y)
         if edge is None:
@@ -752,9 +743,13 @@ class NoteWindow(Gtk.Window):
         if self._on_new is not None:
             self._on_new(self)
 
-    def _on_color_clicked(self, _button) -> None:
+    def _hide_color_bar(self) -> None:
         if self._color_bar.get_visible():
             self._color_bar.hide()
+
+    def _on_color_clicked(self, _button) -> None:
+        if self._color_bar.get_visible():
+            self._hide_color_bar()
             return
         self._hide_delete_bar()
         self._sync_swatch_checks()
@@ -762,6 +757,41 @@ class NoteWindow(Gtk.Window):
 
     def _on_swatch_clicked(self, _button, name: str) -> None:
         self.set_color(name)
+        self._hide_color_bar()
+
+    def _inside_color_control(self, widget) -> bool:
+        node = widget
+        while node is not None:
+            if node is self._color_bar or node is self._color_btn:
+                return True
+            node = node.get_parent()
+        return False
+
+    def _install_palette_click_close(self) -> None:
+        """Close the inline color row on any click outside the color controls."""
+
+        def visit(widget):
+            yield widget
+            if isinstance(widget, Gtk.Container):
+                for child in widget.get_children():
+                    yield from visit(child)
+
+        for widget in visit(self):
+            if self._inside_color_control(widget):
+                continue
+            widget.connect("button-press-event", self._on_outside_color_press)
+
+    def _on_outside_color_press(self, _widget, _event) -> bool:
+        self._hide_color_bar()
+        return False
+
+    def _on_focus_out(self, _widget, _event) -> bool:
+        self._hide_color_bar()
+        return False
+
+    def _on_active_changed(self, *_args) -> None:
+        if not self.is_active():
+            self._hide_color_bar()
 
     def set_color(self, color: str) -> None:
         if color not in SCHEMES or color == self.note.color:
@@ -781,7 +811,23 @@ class NoteWindow(Gtk.Window):
         self.set_keep_above(on_top)
         self.store.save()
 
+    def _live_text(self) -> str:
+        return self.buffer.get_text(
+            self.buffer.get_start_iter(), self.buffer.get_end_iter(), False
+        )
+
+    def _delete_now(self) -> None:
+        self._hide_delete_bar()
+        self._hide_color_bar()
+        if self._on_delete is not None:
+            self._on_delete(self)
+
     def _on_delete_clicked(self, _button) -> None:
+        # Check the live text, not the debounced/saved copy: a blank note
+        # (empty or only whitespace) is removed immediately, no confirm bar.
+        if not self._live_text().strip():
+            self._delete_now()
+            return
         self.confirm_delete()
 
     def _hide_delete_bar(self) -> None:
@@ -794,17 +840,14 @@ class NoteWindow(Gtk.Window):
         The actual removal stays the app's job and only happens if the
         Delete button is clicked; Cancel or Escape just hides the bar.
         """
-        if self._color_bar.get_visible():
-            self._color_bar.hide()
+        self._hide_color_bar()
         self._delete_bar.show()
 
     def _on_cancel_delete_clicked(self, _button) -> None:
         self._hide_delete_bar()
 
     def _on_confirm_delete_clicked(self, _button) -> None:
-        self._hide_delete_bar()
-        if self._on_delete is not None:
-            self._on_delete(self)
+        self._delete_now()
 
     # ----------------------------------------------------------- auto-save
 
@@ -840,9 +883,7 @@ class NoteWindow(Gtk.Window):
         return False
 
     def _sync_from_ui(self) -> None:
-        self.note.text = self.buffer.get_text(
-            self.buffer.get_start_iter(), self.buffer.get_end_iter(), False
-        )
+        self.note.text = self._live_text()
 
     def flush(self) -> None:
         """Write pending changes right now.
@@ -880,7 +921,7 @@ class NoteWindow(Gtk.Window):
                 self._hide_delete_bar()
                 return True
             if self._color_bar.get_visible():
-                self._color_bar.hide()
+                self._hide_color_bar()
                 return True
             return False
         if state != Gdk.ModifierType.CONTROL_MASK:

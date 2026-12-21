@@ -15,6 +15,7 @@ Geometry notes (X11 / XWayland only -- see ``__main__.py``):
 
 from __future__ import annotations
 
+import sys
 import uuid
 from typing import Callable
 
@@ -25,6 +26,7 @@ gi.require_version("Gtk", "3.0")
 
 from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
+from . import autostart  # noqa: E402
 from .storage import (  # noqa: E402
     COLORS,
     DEFAULT_COLOR,
@@ -141,6 +143,9 @@ class NoteWindow(Gtk.Window):
 
         self._save_timeout = 0
         self._delete_dialog: Gtk.MessageDialog | None = None
+        self._header_menu: Gtk.Menu | None = None
+        self._autostart_item: Gtk.CheckMenuItem | None = None
+        self._menu_syncing = False
         self._placed = False   # position has been applied after mapping
         self._settling = True  # ignore geometry events until placement settles
 
@@ -420,12 +425,62 @@ class NoteWindow(Gtk.Window):
     # ------------------------------------------------------------ dragging
 
     def _on_header_press(self, _widget, event: Gdk.EventButton) -> bool:
-        if event.button == 1 and event.type == Gdk.EventType.BUTTON_PRESS:
+        if event.type != Gdk.EventType.BUTTON_PRESS:
+            return False
+        if event.button == 1:
             self.begin_move_drag(
                 event.button, int(event.x_root), int(event.y_root), event.time
             )
             return True
+        if event.button == 3:
+            self._show_header_menu(event)
+            return True
         return False
+
+    # ---------------------------------------------------- header context menu
+
+    def _build_header_menu(self) -> Gtk.Menu:
+        """Right-click menu on the header: currently just the autostart toggle."""
+        self._menu_syncing = True
+        try:
+            menu = Gtk.Menu()
+            item = Gtk.CheckMenuItem(label="Start on login")
+            item.set_active(autostart.is_enabled())
+            item.connect("toggled", self._on_autostart_toggled)
+            menu.append(item)
+            menu.show_all()
+            self._header_menu = menu
+            self._autostart_item = item
+            return menu
+        finally:
+            self._menu_syncing = False
+
+    def _show_header_menu(self, event: Gdk.EventButton) -> None:
+        # Built fresh each time so the check mark reflects the file on disk
+        # even if the entry was changed outside the app.
+        menu = self._build_header_menu()
+        if hasattr(menu, "popup_at_pointer"):
+            menu.popup_at_pointer(event)
+        else:  # very old GTK 3
+            menu.popup(None, None, None, None, event.button, event.time)
+
+    def _on_autostart_toggled(self, item: Gtk.CheckMenuItem) -> None:
+        if getattr(self, "_menu_syncing", False):
+            return
+        wanted = item.get_active()
+        try:
+            if wanted:
+                autostart.enable()
+            else:
+                autostart.disable()
+        except OSError as exc:
+            print(f"stickynotes: could not update autostart: {exc}", file=sys.stderr)
+            # Put the check mark back without re-entering this handler.
+            self._menu_syncing = True
+            try:
+                item.set_active(not wanted)
+            finally:
+                self._menu_syncing = False
 
     def _edge_at(self, x: float, y: float):
         width, height = self.get_size()

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- Sticky note: yellow sheet with a folded lower-right corner and text lines -->
+  <rect x="14" y="14" width="100" height="100" rx="10" fill="#FBF3A8" stroke="#C9B84A" stroke-width="4"/>
+  <path d="M86 114 L114 86 L114 104 Q114 114 104 114 Z" fill="#EFE18A" stroke="#C9B84A" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M86 114 L86 90 Q86 86 90 86 L114 86" fill="none" stroke="#C9B84A" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+  <g stroke="#5A5330" stroke-width="6" stroke-linecap="round" fill="none" opacity="0.75">
+    <line x1="34" y1="44" x2="94" y2="44"/>
+    <line x1="34" y1="62" x2="82" y2="62"/>
+    <line x1="34" y1="80" x2="66" y2="80"/>
+  </g>
+</svg>

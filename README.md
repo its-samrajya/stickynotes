@@ -21,7 +21,7 @@ before installing anything with `sudo apt-get`.
 ## Install
 
 ```bash
-git clone https://github.com/<your-username>/stickynotes.git
+git clone https://github.com/its-samrajya/stickynotes.git
 cd stickynotes
 ./install.sh
 ```
@@ -51,27 +51,18 @@ You can also run straight from the source tree without installing:
 
 ## Using notes
 
-| Action | How |
-| --- | --- |
-| Move / resize | Drag the header (anywhere except a button) / drag any edge |
-| New note | `+` button or `Ctrl+N` |
-| Change color | Rounded-square color button in the header opens a single inline row of 6 round swatches; the tick marks the current color. The row closes after picking a color, clicking anywhere else in the note, pressing `Esc`, or switching to another window |
-| Bold | `Ctrl+B` toggles bold on the selected text, or on what you type next when nothing is selected |
-| Underline | `Ctrl+U` toggles underline on the selected text, or on what you type next when nothing is selected |
-| Always on top | Pin button |
-| Delete note | Trash button deletes an empty note (or one containing only spaces/newlines) immediately; if it has text, shows an inline `Delete?` bar at the bottom — click `Delete` to remove, or `Cancel` / `Esc` to keep it |
-| Open menu | Three-dot button at the left of the header |
-| Hide this note | `Ctrl+W` or close (`Alt+F4`) — the note is kept, not deleted |
-| Hide all notes | `Ctrl+W` on each; when none are visible the app exits |
-| Show hidden notes again | Run it again from the app grid or launcher |
-| Quit everything | `Ctrl+Q` |
-
-On composited desktops, notes have rounded, transparent corners and use your
-desktop theme's normal-size arrow, hand, I-beam and edge-resize cursors. The
-text caret adapts to light and dark notes.
-
-Notes reappear on the next launch — including any you hid with `Ctrl+W`.
-Deleting the last note leaves a fresh blank one in its place.
+| Action                  | How                                                                                                |
+| ----------------------- | -------------------------------------------------------------------------------------------------- |
+| Move / resize           | Drag the header (anywhere except a button) / drag any edge                                         |
+| New note                | `Ctrl+N`                                                                                           |
+| Change color            | Rounded-square color button in the header opens a single inline row of 6 round swatches            |
+| Bold                    | `Ctrl+B` toggles bold on the selected text, or on what you type next when nothing is selected      |
+| Underline               | `Ctrl+U` toggles underline on the selected text, or on what you type next when nothing is selected |
+| Always on top           | Pin button                                                                                         |
+| Open menu               | Three-dot button at the left of the header                                                         |
+| Hide this note          | `Ctrl+W` — the note is kept, not deleted                                                           |
+| Show hidden notes again | Run it again from the app grid or launcher                                                         |
+| Quit everything         | `Ctrl+Q`                                                                                           |
 
 ### Start on login
 
@@ -84,14 +75,14 @@ Autostart takes effect at the next login. `uninstall.sh` removes the entry too.
 
 ## Where your data lives
 
-| What | Where |
-| --- | --- |
-| Notes | `~/.local/share/stickynotes/notes.json` |
-| Pre-upgrade backup | `notes.json.bak` next to it (created once before the first formatting-aware save; a timestamped name is used if a backup already exists) |
-| Corrupt-file backup | `notes.json.corrupt-<timestamp>` next to it |
-| Installed app | `~/.local/share/stickynotes-app` |
-| Menu entry | `~/.local/share/applications/stickynotes.desktop` |
-| Autostart (menu toggle or `install.sh`) | `~/.config/autostart/stickynotes.desktop` |
+| What                                    | Where                                                                                                                                    |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Notes                                   | `~/.local/share/stickynotes/notes.json`                                                                                                  |
+| Pre-upgrade backup                      | `notes.json.bak` next to it (created once before the first formatting-aware save; a timestamped name is used if a backup already exists) |
+| Corrupt-file backup                     | `notes.json.corrupt-<timestamp>` next to it                                                                                              |
+| Installed app                           | `~/.local/share/stickynotes-app`                                                                                                         |
+| Menu entry                              | `~/.local/share/applications/stickynotes.desktop`                                                                                        |
+| Autostart (menu toggle or `install.sh`) | `~/.config/autostart/stickynotes.desktop`                                                                                                |
 
 Saves are atomic (temp file + rename), so a crash leaves either the old or
 the new file, never a torn one. A corrupt file is moved aside, never
@@ -102,19 +93,11 @@ original file is backed up before the first save in the new format. Text,
 formatting and geometry are written 500 ms after you stop typing or moving;
 color and pin state are written immediately.
 
-Set `STICKYNOTES_DATA_DIR=/some/temp/dir` to run against a throw-away data
-directory (handy for tests; never touches your real notes). `XDG_DATA_HOME`
-and `XDG_CONFIG_HOME` are honoured as usual.
-
 ## Logout and shutdown
 
 On logout or shutdown, pending text and geometry are saved before the app
 exits. The app handles `SIGTERM`, `SIGINT` and `SIGHUP` so recent edits are not
 lost.
-
-## Limitations
-
-- No undo/redo.
 
 ## Uninstall
 
@@ -126,19 +109,3 @@ Removes `~/.local/share/stickynotes-app`, the menu entry, the icon and the
 autostart entry. **Your notes in `~/.local/share/stickynotes/` are kept.**
 Quit a running instance with `Ctrl+Q` before uninstalling so the old copy is
 not left in memory. Delete the notes directory by hand if you want them gone too.
-
-## Source layout
-
-```
-bin/stickynotes       launcher (forces the X11 backend for position restore)
-stickynotes/
-  app.py              Gtk.Application: single instance, signals, new/delete, quit policy
-  note_window.py      one borderless rounded note window, formatting, colors, bars
-  cursors.py          normal-size theme arrow / pointer / I-beam / resize cursors
-  storage.py          Note model + atomic JSON store, formatting ranges, backups
-  autostart.py        ~/.config/autostart/stickynotes.desktop enable/disable
-  paths.py            XDG paths and STICKYNOTES_DATA_DIR override
-data/                 app icon
-install.sh            per-user installer
-uninstall.sh          per-user uninstaller (keeps notes)
-```

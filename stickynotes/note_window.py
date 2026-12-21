@@ -23,8 +23,9 @@ import gi
 
 gi.require_version("Gdk", "3.0")
 gi.require_version("Gtk", "3.0")
+gi.require_version("Pango", "1.0")
 
-from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
 from . import autostart, cursors  # noqa: E402
 from .storage import (  # noqa: E402
@@ -257,14 +258,27 @@ class NoteWindow(Gtk.Window):
         view.connect("motion-notify-event", self._on_pointer_motion)
         view.connect("enter-notify-event", self._on_pointer_motion)
         view.connect("leave-notify-event", self._on_pointer_leave)
+        view.connect("key-press-event", self._on_key)
         scroller.add(view)
         self.textview = view
 
         buffer = view.get_buffer()
-        buffer.set_text(self.note.text)
-        buffer.place_cursor(buffer.get_end_iter())
-        buffer.connect("changed", self._on_text_changed)
         self.buffer = buffer
+        self._bold_tag = buffer.create_tag("bold", weight=Pango.Weight.BOLD)
+        self._underline_tag = buffer.create_tag(
+            "underline", underline=Pango.Underline.SINGLE
+        )
+        self._typing_bold = False
+        self._typing_underline = False
+        buffer.set_text(self.note.text)
+        self._apply_loaded_formatting()
+        buffer.place_cursor(buffer.get_end_iter())
+        self._sync_typing_state()
+        buffer.connect("changed", self._on_text_changed)
+        buffer.connect_after("insert-text", self._on_insert_text_after)
+        buffer.connect("apply-tag", self._on_format_changed)
+        buffer.connect("remove-tag", self._on_format_changed)
+        buffer.connect("mark-set", self._on_mark_set)
 
         # The delete confirmation lives inside the note as a compact bottom
         # bar instead of a modal dialog.  It stays hidden until needed and
@@ -529,7 +543,7 @@ class NoteWindow(Gtk.Window):
         {scope} .note-text text selection {{ background-color: {SELECTION['bg']}; color: {SELECTION['fg']}; }}
 
         {scope} .swatch {{ border-radius: 99px; }}
-        {scope} .btn-swatch {{ min-width: 14px; min-height: 14px; }}
+        {scope} .btn-swatch {{ min-width: 14px; min-height: 14px; border-radius: 3px; }}
         {scope} .swatch.btn-swatch {{ border: 1px solid {_rgba(fg, 0.6)}; }}
         {swatch_rules}
 
@@ -986,6 +1000,153 @@ class NoteWindow(Gtk.Window):
             self.buffer.get_start_iter(), self.buffer.get_end_iter(), False
         )
 
+    def _apply_loaded_formatting(self) -> None:
+        """Apply saved bold/underline ranges to the freshly loaded buffer."""
+        text_length = self.buffer.get_char_count()
+        for span in getattr(self.note, "formatting", None) or []:
+            if not isinstance(span, dict):
+                continue
+            try:
+                start = int(span.get("start", 0))
+                end = int(span.get("end", 0))
+            except (TypeError, ValueError):
+                continue
+            start = max(0, min(start, text_length))
+            end = max(start, min(end, text_length))
+            if end <= start:
+                continue
+            if span.get("bold") is True:
+                self.buffer.apply_tag(
+                    self._bold_tag,
+                    self.buffer.get_iter_at_offset(start),
+                    self.buffer.get_iter_at_offset(end),
+                )
+            if span.get("underline") is True:
+                self.buffer.apply_tag(
+                    self._underline_tag,
+                    self.buffer.get_iter_at_offset(start),
+                    self.buffer.get_iter_at_offset(end),
+                )
+
+    def _formatting_from_buffer(self) -> list[dict[str, object]]:
+        """Convert the live buffer tags into non-overlapping persisted ranges."""
+        total = self.buffer.get_char_count()
+        if total <= 0:
+            return []
+        ranges: list[dict[str, object]] = []
+        run_start = 0
+        previous: tuple[bool, bool] | None = None
+        for offset in range(total):
+            probe = self.buffer.get_iter_at_offset(offset)
+            attrs = (
+                probe.has_tag(self._bold_tag),
+                probe.has_tag(self._underline_tag),
+            )
+            if attrs == previous:
+                continue
+            if previous is not None and (previous[0] or previous[1]):
+                ranges.append(
+                    {
+                        "start": run_start,
+                        "end": offset,
+                        "bold": previous[0],
+                        "underline": previous[1],
+                    }
+                )
+            previous = attrs
+            run_start = offset
+        if previous is not None and (previous[0] or previous[1]):
+            ranges.append(
+                {
+                    "start": run_start,
+                    "end": total,
+                    "bold": previous[0],
+                    "underline": previous[1],
+                }
+            )
+        return ranges
+
+    def _sync_typing_state(self) -> None:
+        """Continue the formatting next to the caret for selection-less typing."""
+        if not hasattr(self, "_bold_tag"):
+            return
+        bounds = self.buffer.get_selection_bounds()
+        if bounds:
+            probe = bounds[0].copy()
+        else:
+            insert = self.buffer.get_iter_at_mark(self.buffer.get_insert())
+            position = insert.get_offset()
+            if position > 0:
+                probe = self.buffer.get_iter_at_offset(position - 1)
+            elif self.buffer.get_char_count() > 0:
+                probe = self.buffer.get_iter_at_offset(0)
+            else:
+                self._typing_bold = False
+                self._typing_underline = False
+                return
+        self._typing_bold = probe.has_tag(self._bold_tag)
+        self._typing_underline = probe.has_tag(self._underline_tag)
+
+    def _on_mark_set(self, _buffer, _location, mark) -> None:
+        if mark.props.name == "insert":
+            self._sync_typing_state()
+
+    def _on_insert_text_after(self, _buffer, location, text, _length) -> None:
+        """Apply the pending bold/underline state to newly typed or pasted text."""
+        char_count = len(text)
+        if char_count <= 0:
+            return
+        end_offset = location.get_offset()
+        start_offset = max(0, end_offset - char_count)
+        start = self.buffer.get_iter_at_offset(start_offset)
+        end = self.buffer.get_iter_at_offset(end_offset)
+        if self._typing_bold:
+            self.buffer.apply_tag(self._bold_tag, start, end)
+        else:
+            self.buffer.remove_tag(self._bold_tag, start, end)
+        if self._typing_underline:
+            self.buffer.apply_tag(self._underline_tag, start, end)
+        else:
+            self.buffer.remove_tag(self._underline_tag, start, end)
+
+    def _on_format_changed(self, _buffer, _tag, _start, _end) -> None:
+        # Formatting-only edits do not emit TextBuffer::changed.
+        self._schedule_save()
+
+    def _toggle_format_tag(self, tag, attr: str) -> None:
+        bounds = self.buffer.get_selection_bounds()
+        if bounds:
+            start, end = bounds
+            all_tagged = True
+            probe = start.copy()
+            while probe.compare(end) < 0:
+                if not probe.has_tag(tag):
+                    all_tagged = False
+                    break
+                probe.forward_char()
+            if all_tagged:
+                self.buffer.remove_tag(tag, start, end)
+                new_state = False
+            else:
+                self.buffer.apply_tag(tag, start, end)
+                new_state = True
+            if attr == "bold":
+                self._typing_bold = new_state
+            else:
+                self._typing_underline = new_state
+            self._schedule_save()
+            return
+        if attr == "bold":
+            self._typing_bold = not self._typing_bold
+        else:
+            self._typing_underline = not self._typing_underline
+
+    def _toggle_bold(self) -> None:
+        self._toggle_format_tag(self._bold_tag, "bold")
+
+    def _toggle_underline(self) -> None:
+        self._toggle_format_tag(self._underline_tag, "underline")
+
     def _delete_now(self) -> None:
         self._hide_delete_bar()
         self._hide_color_bar()
@@ -1056,6 +1217,7 @@ class NoteWindow(Gtk.Window):
 
     def _sync_from_ui(self) -> None:
         self.note.text = self._live_text()
+        self.note.formatting = self._formatting_from_buffer()
 
     def flush(self) -> None:
         """Write pending changes right now.
@@ -1098,6 +1260,12 @@ class NoteWindow(Gtk.Window):
             return False
         if state != Gdk.ModifierType.CONTROL_MASK:
             return False
+        if keyval == Gdk.KEY_b:
+            self._toggle_bold()
+            return True
+        if keyval == Gdk.KEY_u:
+            self._toggle_underline()
+            return True
         if keyval == Gdk.KEY_n and self._on_new is not None:
             self._on_new(self)
             return True

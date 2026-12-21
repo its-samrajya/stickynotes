@@ -333,12 +333,30 @@ class NoteWindow(Gtk.Window):
         )
 
     def flush(self) -> None:
-        """Write pending changes right now (called on hide and on quit)."""
+        """Write pending changes right now.
+
+        Called on hide, quit, shutdown and termination signals, so it must
+        not depend on the debounce timer having fired: text comes straight
+        from the buffer and geometry straight from the live window.
+        """
         if self._save_timeout:
             GLib.source_remove(self._save_timeout)
             self._save_timeout = 0
         self._sync_from_ui()
+        self._sync_geometry_from_ui()
         self.store.save()
+
+    def _sync_geometry_from_ui(self) -> None:
+        # Skip while the saved position is still being applied after map,
+        # and while unmapped (geometry is meaningless then; the model was
+        # already kept current by configure-event while visible).
+        if self._settling or not self.get_mapped():
+            return
+        x, y = self.get_position()
+        width, height = self.get_size()
+        if MIN_WIDTH <= width <= MAX_DIMENSION and MIN_HEIGHT <= height <= MAX_DIMENSION:
+            self.note.x, self.note.y = x, y
+            self.note.width, self.note.height = width, height
 
     # --------------------------------------------------------- lifecycle
 

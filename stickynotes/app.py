@@ -12,6 +12,7 @@ everything back from disk.
 
 from __future__ import annotations
 
+import signal
 import sys
 
 import gi
@@ -38,6 +39,7 @@ class StickyNotesApp(Gtk.Application):
 
     def do_startup(self) -> None:
         Gtk.Application.do_startup(self)
+        self._install_signal_handlers()
 
     def do_activate(self) -> None:
         if not self._windows:
@@ -45,10 +47,36 @@ class StickyNotesApp(Gtk.Application):
         self._show_all_notes()
 
     def do_shutdown(self) -> None:
-        for window in self._windows.values():
+        self.persist_all()
+        Gtk.Application.do_shutdown(self)
+
+    # ------------------------------------------------------------- signals
+
+    def _install_signal_handlers(self) -> None:
+        """Flush pending text and geometry when the process is asked to die.
+
+        Logout and shutdown on GNOME do not close windows politely: the
+        session sends SIGTERM (and SIGHUP to session children).  A plain
+        SIGTERM would kill Python between the 500 ms debounce ticks and
+        lose the last keystrokes or drag, so route the usual termination
+        signals through the GLib main loop and save there.
+        """
+        for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            GLib.unix_signal_add(GLib.PRIORITY_HIGH, signum, self._on_terminate, signum)
+
+    def _on_terminate(self, signum: int) -> bool:
+        # Notes are already flushed; a second signal should kill at once.
+        signal.signal(signum, signal.SIG_DFL)
+        self._quitting = True
+        self.persist_all()
+        self.quit()
+        return GLib.SOURCE_REMOVE
+
+    def persist_all(self) -> None:
+        """Flush every window (text + live geometry) and write notes.json."""
+        for window in list(self._windows.values()):
             window.flush()
         self.store.save()
-        Gtk.Application.do_shutdown(self)
 
     # ------------------------------------------------------------ windows
 
@@ -93,14 +121,13 @@ class StickyNotesApp(Gtk.Application):
         GLib.idle_add(self._quit_idle)
 
     def _quit_idle(self) -> bool:
-        self.store.save()
+        self.persist_all()
         self.quit()
         return False
 
     def quit_application(self) -> None:
-        for window in self._windows.values():
-            window.flush()
-        self.store.save()
+        self._quitting = True
+        self.persist_all()
         self.quit()
 
     # ------------------------------------------------------------ dialogs

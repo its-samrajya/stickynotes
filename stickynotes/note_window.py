@@ -310,8 +310,15 @@ class NoteWindow(Gtk.Window):
         header.add(box)
         self._header_box = box
 
-        # Empty, expanding drag area before the buttons; right-clicking
-        # anywhere on the header opens the menu.
+        # The three dots are a real button that opens the header menu;
+        # everything else on the header still starts a window move.
+        self._menu_btn = self._header_button(
+            "view-more-symbolic", "\u22ef", "Menu", self._on_menu_clicked
+        )
+        self._menu_btn.get_style_context().add_class("note-menu-btn")
+        box.pack_start(self._menu_btn, False, False, 0)
+
+        # Empty, expanding drag area between the menu button and the others.
         box.pack_start(Gtk.Box(), True, True, 0)
 
         self._new_btn = self._header_button(
@@ -610,12 +617,9 @@ class NoteWindow(Gtk.Window):
                 event.button, int(event.x_root), int(event.y_root), event.time
             )
             return True
-        if event.button == 3:
-            self._show_header_menu(event)
-            return True
         return False
 
-    # ---------------------------------------------------- header context menu
+    # ---------------------------------------------------------- header menu
 
     def _build_header_menu(self) -> Gtk.Menu:
         """Header menu: currently the 'Start on login' autostart toggle."""
@@ -633,14 +637,16 @@ class NoteWindow(Gtk.Window):
         finally:
             self._menu_syncing = False
 
-    def _show_header_menu(self, event: Gdk.EventButton) -> None:
+    def _on_menu_clicked(self, button: Gtk.Button) -> None:
         # Built fresh each time so the check mark reflects the file on disk
         # even if the entry was changed outside the app.
         menu = self._build_header_menu()
-        if hasattr(menu, "popup_at_pointer"):
-            menu.popup_at_pointer(event)
+        if hasattr(menu, "popup_at_widget"):
+            menu.popup_at_widget(
+                button, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, None
+            )
         else:  # very old GTK 3
-            menu.popup(None, None, None, None, event.button, event.time)
+            menu.popup(None, None, None, None, 0, Gtk.get_current_event_time())
 
     def _on_autostart_toggled(self, item: Gtk.CheckMenuItem) -> None:
         if getattr(self, "_menu_syncing", False):
@@ -721,6 +727,7 @@ class NoteWindow(Gtk.Window):
         """Update the cursor as the pointer moves over any clickable control."""
         widgets = [
             self,
+            self._menu_btn,
             self._new_btn,
             self._color_btn,
             self._pin_btn,
@@ -767,6 +774,7 @@ class NoteWindow(Gtk.Window):
 
     def _clickable_controls(self):
         controls = [
+            self._menu_btn,
             self._new_btn,
             self._color_btn,
             self._pin_btn,

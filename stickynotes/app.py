@@ -2,12 +2,14 @@
 
 ``Gtk.Application`` gives us the single-instance rule for free: it owns a
 D-Bus name derived from ``APP_ID``, so a second launch hands its request to
-the running process (which shows every note) and exits immediately.
+the running process (which shows every note, including hidden ones) and
+exits immediately.
 
 Quit policy: notes are only ever hidden, never destroyed, so closing a note
-or quitting the app cannot lose data.  When the last visible note is hidden
-the process exits instead of lingering invisibly; the next launch reads
-everything back from disk.
+or quitting the app cannot lose data.  The one deliberate exception is
+Delete in a note's header, which asks first.  When no note is visible
+anymore the process exits instead of lingering invisibly; the next launch
+reads everything back from disk.
 """
 
 from __future__ import annotations
@@ -17,14 +19,25 @@ import sys
 
 import gi
 
+gi.require_version("Gdk", "3.0")
 gi.require_version("Gtk", "3.0")
 
-from gi.repository import Gio, GLib, Gtk  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from .note_window import NoteWindow  # noqa: E402
-from .storage import Store  # noqa: E402
+from .storage import (  # noqa: E402
+    CASCADE_STEP,
+    DEFAULT_WIDTH,
+    DEFAULT_X,
+    DEFAULT_Y,
+    Note,
+    Store,
+)
 
-APP_ID = "io.github.stickynotes.StickyNotes"
+# Deliberately unique: the snap "stickynotes-dabobroto" is already installed
+# on this machine, and a distinct id keeps D-Bus single-instance handling and
+# desktop integration from ever mixing the two apps up.
+APP_ID = "io.github.samrajya.StickyNotes"
 
 
 class StickyNotesApp(Gtk.Application):
@@ -65,7 +78,7 @@ class StickyNotesApp(Gtk.Application):
             GLib.unix_signal_add(GLib.PRIORITY_HIGH, signum, self._on_terminate, signum)
 
     def _on_terminate(self, signum: int) -> bool:
-        # Notes are already flushed; a second signal should kill at once.
+        # Persist first; a second signal should kill at once.
         signal.signal(signum, signal.SIG_DFL)
         self._quitting = True
         self.persist_all()
@@ -90,29 +103,93 @@ class StickyNotesApp(Gtk.Application):
             self._warned = True
             GLib.idle_add(self._show_load_warning, self.store.warning)
 
-    def _open(self, note) -> NoteWindow:
+    def _open(self, note: Note) -> NoteWindow:
         window = NoteWindow(
             note,
             self.store,
             application=self,
             on_hide=self._on_note_hidden,
             on_quit=self.quit_application,
+            on_new=self._on_new_requested,
+            on_delete=self._on_delete_requested,
         )
         window.connect("destroy", self._on_window_destroyed, note.id)
         self._windows[note.id] = window
         return window
 
+    def _show_window(self, window: NoteWindow) -> None:
+        window.show_all()
+        window.present()
+
+    def _show_all_notes(self) -> None:
+        # Also brings back notes hidden with Ctrl+W / the close button.
+        for window in self._windows.values():
+            self._show_window(window)
+
     def _on_window_destroyed(self, _window, note_id: str) -> None:
         self._windows.pop(note_id, None)
 
-    def _show_all_notes(self) -> None:
-        for window in self._windows.values():
-            window.show_all()
-            window.present()
+    # -------------------------------------------------------- new / delete
+
+    def _on_new_requested(self, window: NoteWindow) -> None:
+        self.new_note(window)
+
+    def new_note(self, from_window: NoteWindow | None = None) -> NoteWindow:
+        base = from_window.note if from_window is not None else None
+        x, y = self._cascade_position(base)
+        note = self.store.new_note(x=x, y=y)
+        window = self._open(note)
+        self._show_window(window)
+        self.store.save()
+        return window
+
+    def _cascade_position(self, base: Note | None) -> tuple[int, int]:
+        """Slightly down-right of the note that asked for it, wrapped on-screen."""
+        if base is None:
+            return DEFAULT_X, DEFAULT_Y
+        x = base.x + CASCADE_STEP
+        y = base.y + CASCADE_STEP
+        display = Gdk.Display.get_default()
+        if display is None or display.get_n_monitors() == 0:
+            return x, y
+        monitor = display.get_monitor_at_point(base.x + DEFAULT_WIDTH // 2, base.y + 20)
+        if monitor is None:
+            monitor = display.get_primary_monitor() or display.get_monitor(0)
+        area = monitor.get_workarea()
+        if (
+            x < area.x
+            or y < area.y
+            or x + 80 > area.x + area.width
+            or y + 40 > area.y + area.height
+        ):
+            # Wrap back to the top-left of the same monitor instead of
+            # spawning the new note off-screen or on another display.
+            x = area.x + 64
+            y = area.y + 64
+        return x, y
+
+    def _on_delete_requested(self, window: NoteWindow) -> None:
+        self._delete_note(window)
+
+    def _delete_note(self, window: NoteWindow) -> None:
+        note = window.note
+        self._windows.pop(note.id, None)
+        self.store.remove(note.id)
+        if not self.store.notes:
+            # Deleting the last note leaves one fresh blank note, created
+            # before the old window goes away so the app never has zero windows.
+            replacement = self.store.new_note(x=note.x, y=note.y)
+            self._show_window(self._open(replacement))
+        window.destroy()
+        self.store.save()
+        self._quit_if_nothing_visible()
 
     # --------------------------------------------------------- lifecycle
 
     def _on_note_hidden(self, _window: NoteWindow) -> None:
+        self._quit_if_nothing_visible()
+
+    def _quit_if_nothing_visible(self) -> None:
         if self._quitting:
             return
         if any(window.get_visible() for window in self._windows.values()):

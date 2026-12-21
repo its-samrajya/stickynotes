@@ -15,6 +15,7 @@ Geometry notes (X11 / XWayland only -- see ``__main__.py``):
 
 from __future__ import annotations
 
+import uuid
 from typing import Callable
 
 import gi
@@ -24,17 +25,59 @@ gi.require_version("Gtk", "3.0")
 
 from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
-from .storage import DEFAULT_COLOR, MAX_DIMENSION, MIN_HEIGHT, MIN_WIDTH, Note, Store  # noqa: E402
+from .storage import (  # noqa: E402
+    COLORS,
+    DEFAULT_COLOR,
+    MAX_DIMENSION,
+    MIN_HEIGHT,
+    MIN_WIDTH,
+    Note,
+    Store,
+)
 
 GRIP = 6                # thickness of the resize ring, in pixels
 HEADER_HEIGHT = 28      # slim drag bar
+BUTTON_SIZE = 24        # header buttons
 SAVE_DELAY_MS = 500     # debounce for text and geometry writes
 SETTLE_TRIES = 6        # frames to wait for the WM to honour our position
 
-# Palette.  Phase 1 only uses the default; more entries arrive with colors.
-SCHEMES = {
-    "yellow": {"bg": "#FBF3A8", "header": "#EDDF85", "fg": "#241F06"},
+# Palette: every colour is defined here once and reused for the note body,
+# the header, text, button states and the picker swatches.
+SCHEMES: dict[str, dict[str, str]] = {
+    "yellow": {
+        "label": "Light yellow",
+        "bg": "#FBF3A8", "header": "#EFE18A", "fg": "#241F06",
+        "hover": "rgba(0,0,0,0.10)", "active": "rgba(0,0,0,0.20)", "border": "#D6C65C",
+    },
+    "green": {
+        "label": "Light green",
+        "bg": "#D9F2C0", "header": "#C3E5A3", "fg": "#15260B",
+        "hover": "rgba(0,0,0,0.10)", "active": "rgba(0,0,0,0.20)", "border": "#96C273",
+    },
+    "blue": {
+        "label": "Light blue",
+        "bg": "#CFE5FB", "header": "#B4D3F3", "fg": "#0C1F36",
+        "hover": "rgba(0,0,0,0.10)", "active": "rgba(0,0,0,0.20)", "border": "#88B4E3",
+    },
+    "pink": {
+        "label": "Light pink",
+        "bg": "#FBD3E1", "header": "#F3B5CB", "fg": "#33101E",
+        "hover": "rgba(0,0,0,0.10)", "active": "rgba(0,0,0,0.20)", "border": "#E08BAC",
+    },
+    "white": {
+        "label": "White",
+        "bg": "#FDFDFD", "header": "#ECECEC", "fg": "#1E1E1E",
+        "hover": "rgba(0,0,0,0.08)", "active": "rgba(0,0,0,0.16)", "border": "#C4C4C4",
+    },
+    "dark": {
+        "label": "Dark",
+        "bg": "#2C2C2E", "header": "#3C3C40", "fg": "#F2F2F4",
+        "hover": "rgba(255,255,255,0.12)", "active": "rgba(255,255,255,0.24)", "border": "#74747A",
+    },
 }
+# Selection colours; light notes use a blue that works on all pastels, the
+# dark note needs an explicit foreground so selected text stays readable.
+SELECTION = {"bg": "#3B82F6", "fg": "#FFFFFF"}
 
 _RESIZE_EDGES = {
     ("l", "t"): (Gdk.WindowEdge.NORTH_WEST, "nw-resize"),
@@ -58,6 +101,20 @@ def _cursor(name: str) -> Gdk.Cursor | None:
     return cursor
 
 
+def _rgba(hex_color: str, alpha: float) -> str:
+    value = hex_color.lstrip("#")
+    red, green, blue = (int(value[i : i + 2], 16) for i in (0, 2, 4))
+    return f"rgba({red},{green},{blue},{alpha})"
+
+
+def _themed_widget(icon_name: str, fallback: str) -> Gtk.Widget:
+    """Symbolic icon if the theme has it, otherwise a plain text fallback."""
+    theme = Gtk.IconTheme.get_default()
+    if theme is not None and theme.has_icon(icon_name):
+        return Gtk.Image.new_from_icon_name(icon_name, Gtk.IconSize.MENU)
+    return Gtk.Label(label=fallback)
+
+
 class NoteWindow(Gtk.Window):
     """One note = one top-level window."""
 
@@ -68,6 +125,8 @@ class NoteWindow(Gtk.Window):
         application: Gtk.Application,
         on_hide: Callable[["NoteWindow"], None] | None = None,
         on_quit: Callable[[], None] | None = None,
+        on_new: Callable[["NoteWindow"], None] | None = None,
+        on_delete: Callable[["NoteWindow"], None] | None = None,
     ) -> None:
         super().__init__(type=Gtk.WindowType.TOPLEVEL)
         # A plain Gtk.Window is not tracked by Gtk.Application automatically;
@@ -77,8 +136,11 @@ class NoteWindow(Gtk.Window):
         self.store = store
         self._on_hide = on_hide
         self._on_quit = on_quit
+        self._on_new = on_new
+        self._on_delete = on_delete
 
         self._save_timeout = 0
+        self._delete_dialog: Gtk.MessageDialog | None = None
         self._placed = False   # position has been applied after mapping
         self._settling = True  # ignore geometry events until placement settles
 
@@ -94,16 +156,26 @@ class NoteWindow(Gtk.Window):
         except Exception:
             pass
 
+        # Every selector in this note's stylesheet is prefixed with a class
+        # unique to this window.  GTK 3 only cascades a provider added to a
+        # widget's style context to that widget itself (not its children),
+        # so the provider lives on the screen and is kept from leaking into
+        # other notes or apps by this scope class.
+        self._scope_class = f"note-scope-{uuid.uuid4().hex[:10]}"
+        self.get_style_context().add_class(self._scope_class)
         self._css = Gtk.CssProvider()
         self._css_installed = False
 
         self._build_ui()
         self._apply_style()
+        if self.note.on_top:
+            self.set_keep_above(True)
 
-        self.connect("delete-event", self._on_delete)
+        self.connect("delete-event", self._on_delete_event)
         self.connect("configure-event", self._on_configure)
         self.connect("map-event", self._on_map)
         self.connect("key-press-event", self._on_key)
+        self.connect("destroy", self._on_destroy)
 
     # ------------------------------------------------------------------ UI
 
@@ -131,26 +203,7 @@ class NoteWindow(Gtk.Window):
         frame.set_margin_bottom(GRIP)
         ring.add(frame)
 
-        header = Gtk.EventBox()
-        header.set_visible_window(True)
-        header.set_size_request(-1, HEADER_HEIGHT)
-        header.get_style_context().add_class("note-header")
-        header.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
-        header.connect("button-press-event", self._on_header_press)
-        self._header = header
-
-        header_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
-        header_box.set_margin_start(8)
-        header_box.set_margin_end(4)
-        header.add(header_box)
-        self._header_box = header_box
-
-        grip = Gtk.Label(label="\u00b7\u00b7\u00b7")
-        grip.get_style_context().add_class("note-grip")
-        grip.set_valign(Gtk.Align.CENTER)
-        header_box.pack_start(grip, False, False, 0)
-
-        frame.pack_start(header, False, False, 0)
+        frame.pack_start(self._build_header(), False, False, 0)
 
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -175,27 +228,194 @@ class NoteWindow(Gtk.Window):
         buffer.connect("changed", self._on_text_changed)
         self.buffer = buffer
 
-    def _apply_style(self) -> None:
-        """Install the palette for this note into the window's own context."""
+    def _build_header(self) -> Gtk.EventBox:
+        header = Gtk.EventBox()
+        header.set_visible_window(True)
+        header.set_size_request(-1, HEADER_HEIGHT)
+        header.get_style_context().add_class("note-header")
+        header.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        header.connect("button-press-event", self._on_header_press)
+        self._header = header
+
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        box.set_margin_start(8)
+        box.set_margin_end(2)
+        header.add(box)
+        self._header_box = box
+
+        grip = Gtk.Label(label="\u00b7\u00b7\u00b7")
+        grip.get_style_context().add_class("note-grip")
+        grip.set_valign(Gtk.Align.CENTER)
+        box.pack_start(grip, False, False, 0)
+
+        # Empty, expanding drag area between the grip and the buttons.
+        box.pack_start(Gtk.Box(), True, True, 0)
+
+        self._new_btn = self._header_button(
+            "list-add-symbolic", "+", "New note (Ctrl+N)", self._on_new_clicked
+        )
+        box.pack_start(self._new_btn, False, False, 0)
+
+        self._color_btn = self._header_button(
+            None, None, "Color", self._on_color_clicked
+        )
+        self._color_swatch = Gtk.Box()
+        self._color_swatch.get_style_context().add_class("swatch")
+        self._color_swatch.get_style_context().add_class("btn-swatch")
+        self._sync_swatch_class()
+        self._color_btn.add(self._color_swatch)
+        box.pack_start(self._color_btn, False, False, 0)
+
+        self._color_popover = self._build_color_popover()
+
+        self._pin_btn = Gtk.ToggleButton()
+        self._pin_btn.set_relief(Gtk.ReliefStyle.NONE)
+        self._pin_btn.set_can_focus(False)
+        self._pin_btn.set_size_request(BUTTON_SIZE, BUTTON_SIZE)
+        self._pin_btn.set_tooltip_text("Always on top")
+        self._pin_btn.get_style_context().add_class("note-btn")
+        self._pin_btn.add(_themed_widget("view-pin-symbolic", "Pin"))
+        self._pin_btn.set_active(self.note.on_top)  # before connecting, no save
+        self._pin_btn.connect("toggled", self._on_pin_toggled)
+        box.pack_start(self._pin_btn, False, False, 0)
+
+        self._delete_btn = self._header_button(
+            "user-trash-symbolic", "\u2715", "Delete note", self._on_delete_clicked
+        )
+        box.pack_start(self._delete_btn, False, False, 0)
+
+        return header
+
+    def _header_button(self, icon_name, fallback, tooltip, callback) -> Gtk.Button:
+        button = Gtk.Button()
+        button.set_relief(Gtk.ReliefStyle.NONE)
+        # Never steal keyboard focus from the text view: typing must continue
+        # to work right after clicking a header button.
+        button.set_can_focus(False)
+        button.set_size_request(BUTTON_SIZE, BUTTON_SIZE)
+        button.set_tooltip_text(tooltip)
+        button.get_style_context().add_class("note-btn")
+        if icon_name is not None:
+            button.add(_themed_widget(icon_name, fallback))
+        button.connect("clicked", callback)
+        return button
+
+    def _build_color_popover(self) -> Gtk.Popover:
+        popover = Gtk.Popover()
+        popover.set_position(Gtk.PositionType.BOTTOM)
+        popover.get_style_context().add_class("note-popover")
+
+        grid = Gtk.Grid()
+        grid.set_row_spacing(4)
+        grid.set_column_spacing(4)
+        grid.set_margin_start(6)
+        grid.set_margin_end(6)
+        grid.set_margin_top(6)
+        grid.set_margin_bottom(6)
+        self._swatch_buttons: dict[str, Gtk.Button] = {}
+        for index, name in enumerate(COLORS):
+            swatch = Gtk.Box()
+            swatch.set_size_request(22, 22)
+            style = swatch.get_style_context()
+            style.add_class("swatch")
+            style.add_class("pop-swatch")
+            style.add_class(f"swatch-{name}")
+
+            cell = Gtk.Button()
+            cell.set_relief(Gtk.ReliefStyle.NONE)
+            cell.set_can_focus(False)
+            cell.set_tooltip_text(SCHEMES[name]["label"])
+            cell.get_style_context().add_class("swatch-btn")
+            cell.add(swatch)
+            cell.connect("clicked", self._on_swatch_clicked, name)
+            self._swatch_buttons[name] = cell
+            grid.attach(cell, index % 3, index // 3, 1, 1)
+
+        popover.add(grid)
+        return popover
+
+    def _sync_swatch_class(self) -> None:
+        context = self._color_swatch.get_style_context()
+        for name in COLORS:
+            if name != self.note.color:
+                context.remove_class(f"swatch-{name}")
+        context.add_class(f"swatch-{self.note.color}")
+
+    # --------------------------------------------------------------- style
+
+    def _build_css(self) -> str:
         scheme = SCHEMES.get(self.note.color, SCHEMES[DEFAULT_COLOR])
-        css = f"""
-        window {{ background-color: {scheme['bg']}; }}
-        .note-frame {{ background-color: {scheme['bg']}; }}
-        .note-header {{ background-color: {scheme['header']}; }}
-        .note-grip {{ color: {scheme['fg']}; opacity: 0.35; }}
-        .note-scroll, .note-scroll viewport {{ background-color: transparent; border: none; }}
-        .note-text, .note-text text {{
+        fg = scheme["fg"]
+        scope = f".{self._scope_class}"
+        swatch_rules = "\n".join(
+            f"{scope} .swatch-{name} {{ background-color: {spec['bg']}; border: 1px solid {spec['border']}; }}"
+            for name, spec in SCHEMES.items()
+        )
+        return f"""
+        window{scope} {{ background-color: {scheme['bg']}; }}
+        {scope} .note-frame {{ background-color: {scheme['bg']}; }}
+        {scope} .note-header {{ background-color: {scheme['header']}; }}
+        {scope} .note-grip {{ color: {fg}; opacity: 0.35; }}
+
+        {scope} .note-btn {{
+            color: {fg};
+            background-image: none;
             background-color: transparent;
-            color: {scheme['fg']};
+            border: none;
+            box-shadow: none;
+            padding: 0;
+            min-width: {BUTTON_SIZE}px;
+            min-height: {BUTTON_SIZE}px;
+            -gtk-icon-shadow: none;
+        }}
+        {scope} .note-btn:hover {{ background-color: {scheme['hover']}; }}
+        {scope} .note-btn:active, {scope} .note-btn:checked {{ background-color: {scheme['active']}; }}
+
+        {scope} .note-scroll, {scope} viewport {{ background-color: transparent; border: none; }}
+        {scope} .note-scroll {{
+            background-image: none;
+            border: none;
+            box-shadow: none;
+        }}
+        {scope} .note-text, {scope} .note-text text {{
+            background-color: transparent;
+            background-image: none;
+            color: {fg};
             border: none;
         }}
+        {scope} .note-text text selection {{ background-color: {SELECTION['bg']}; color: {SELECTION['fg']}; }}
+
+        {scope} .swatch {{ border-radius: 99px; }}
+        {scope} .btn-swatch {{ min-width: 14px; min-height: 14px; }}
+        {scope} .swatch.btn-swatch {{ border: 1px solid {_rgba(fg, 0.6)}; }}
+        {scope} .pop-swatch {{ min-width: 22px; min-height: 22px; }}
+        {scope} .swatch-btn {{
+            padding: 3px;
+            min-width: 0;
+            min-height: 0;
+            background-image: none;
+            background-color: transparent;
+            border: none;
+            box-shadow: none;
+        }}
+        {scope} .swatch-btn:hover {{ background-color: rgba(128,128,128,0.28); }}
+        {swatch_rules}
         """
-        self._css.load_from_data(css.encode("utf-8"))
+
+    def _apply_style(self) -> None:
+        """(Re)load this note's scoped stylesheet."""
+        self._css.load_from_data(self._build_css().encode("utf-8"))
         if not self._css_installed:
-            self.get_style_context().add_provider(
-                self._css, Gtk.STYLE_PROVIDER_PRIORITY_USER
+            screen = Gdk.Screen.get_default()
+            Gtk.StyleContext.add_provider_for_screen(
+                screen, self._css, Gtk.STYLE_PROVIDER_PRIORITY_USER
             )
             self._css_installed = True
+            # The popover lives in its own GdkWindow; if it is not a widget
+            # descendant of the note it needs the provider on its context too.
+            self._color_popover.get_style_context().add_provider(
+                self._css, Gtk.STYLE_PROVIDER_PRIORITY_USER
+            )
 
     # ------------------------------------------------------------ dragging
 
@@ -294,6 +514,72 @@ class NoteWindow(Gtk.Window):
             geometry.y + max(0, (geometry.height - height) // 3),
         )
 
+    # -------------------------------------------------------- header actions
+
+    def _on_new_clicked(self, _button) -> None:
+        if self._on_new is not None:
+            self._on_new(self)
+
+    def _on_color_clicked(self, button) -> None:
+        if self._color_popover.get_visible():
+            self._color_popover.popdown()
+            return
+        self._color_popover.set_relative_to(button)
+        self._color_popover.show_all()
+        self._color_popover.popup()
+
+    def _on_swatch_clicked(self, _button, name: str) -> None:
+        self.set_color(name)
+        self._color_popover.popdown()
+
+    def set_color(self, color: str) -> None:
+        if color not in SCHEMES or color == self.note.color:
+            return
+        self.note.color = color
+        self._sync_swatch_class()
+        self._apply_style()
+        self.store.save()
+
+    def _on_pin_toggled(self, button: Gtk.ToggleButton) -> None:
+        on_top = button.get_active()
+        if on_top == self.note.on_top:
+            return
+        self.note.on_top = on_top
+        self.set_keep_above(on_top)
+        self.store.save()
+
+    def _on_delete_clicked(self, _button) -> None:
+        self.confirm_delete()
+
+    def confirm_delete(self) -> None:
+        """Ask before deleting; the actual removal is the app's job."""
+        if self._delete_dialog is not None:
+            self._delete_dialog.present()
+            return
+        dialog = Gtk.MessageDialog(
+            transient_for=self,
+            modal=True,
+            message_type=Gtk.MessageType.QUESTION,
+            buttons=Gtk.ButtonsType.NONE,
+            text="Delete this note?",
+        )
+        dialog.format_secondary_text(
+            "Its text will be removed permanently. This cannot be undone."
+        )
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        delete_button = dialog.add_button("Delete", Gtk.ResponseType.YES)
+        delete_button.get_style_context().add_class("destructive-action")
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+        dialog.connect("response", self._on_delete_response)
+        self._delete_dialog = dialog
+        dialog.show_all()
+
+    def _on_delete_response(self, dialog: Gtk.MessageDialog, response: int) -> None:
+        self._delete_dialog = None
+        dialog.destroy()
+        if response == Gtk.ResponseType.YES and self._on_delete is not None:
+            self._on_delete(self)
+
     # ----------------------------------------------------------- auto-save
 
     def _on_text_changed(self, _buffer) -> None:
@@ -365,6 +651,9 @@ class NoteWindow(Gtk.Window):
         if state != Gdk.ModifierType.CONTROL_MASK:
             return False
         keyval = Gdk.keyval_to_lower(event.keyval)
+        if keyval == Gdk.KEY_n and self._on_new is not None:
+            self._on_new(self)
+            return True
         if keyval == Gdk.KEY_w:
             self.request_hide()
             return True
@@ -373,7 +662,17 @@ class NoteWindow(Gtk.Window):
             return True
         return False
 
-    def _on_delete(self, _widget, _event) -> bool:
+    def _on_destroy(self, _widget) -> None:
+        if self._save_timeout:
+            GLib.source_remove(self._save_timeout)
+            self._save_timeout = 0
+        if self._css_installed:
+            screen = Gdk.Screen.get_default()
+            if screen is not None:
+                Gtk.StyleContext.remove_provider_for_screen(screen, self._css)
+            self._css_installed = False
+
+    def _on_delete_event(self, _widget, _event) -> bool:
         # Closing hides; it never deletes the note.
         self.request_hide()
         return True

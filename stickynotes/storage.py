@@ -29,6 +29,11 @@ SCHEMA_VERSION = 1
 COLORS = ("yellow", "green", "blue", "pink", "white", "dark")
 DEFAULT_COLOR = "yellow"
 
+DEFAULT_X = 120
+DEFAULT_Y = 120
+DEFAULT_WIDTH = 280
+DEFAULT_HEIGHT = 240
+CASCADE_STEP = 30
 MIN_WIDTH = 160
 MIN_HEIGHT = 120
 MAX_DIMENSION = 10000
@@ -55,10 +60,10 @@ class Note:
     id: str
     text: str = ""
     color: str = DEFAULT_COLOR
-    x: int = 120
-    y: int = 120
-    width: int = 280
-    height: int = 240
+    x: int = DEFAULT_X
+    y: int = DEFAULT_Y
+    width: int = DEFAULT_WIDTH
+    height: int = DEFAULT_HEIGHT
     on_top: bool = False
 
     def to_dict(self) -> dict[str, Any]:
@@ -72,10 +77,10 @@ class Note:
             id=_as_text(raw.get("id")).strip() or uuid.uuid4().hex[:12],
             text=_as_text(raw.get("text")),
             color=color if color in COLORS else DEFAULT_COLOR,
-            x=_as_int(raw.get("x"), 120, -32000, 32000),
-            y=_as_int(raw.get("y"), 120, -32000, 32000),
-            width=_as_int(raw.get("width"), 280, MIN_WIDTH, MAX_DIMENSION),
-            height=_as_int(raw.get("height"), 240, MIN_HEIGHT, MAX_DIMENSION),
+            x=_as_int(raw.get("x"), DEFAULT_X, -32000, 32000),
+            y=_as_int(raw.get("y"), DEFAULT_Y, -32000, 32000),
+            width=_as_int(raw.get("width"), DEFAULT_WIDTH, MIN_WIDTH, MAX_DIMENSION),
+            height=_as_int(raw.get("height"), DEFAULT_HEIGHT, MIN_HEIGHT, MAX_DIMENSION),
             on_top=raw.get("on_top") is True,
         )
         return note

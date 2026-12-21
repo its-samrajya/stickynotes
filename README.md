@@ -1,7 +1,8 @@
 # Sticky Notes
 
-A lightweight sticky-notes app for Ubuntu/GNOME. Python 3 + GTK 3 only (PyGObject),
-no Electron, no pip, no virtualenv.
+Lightweight sticky notes for Debian-based Linux that reopen right where you left them. Python 3 + GTK 3 only (PyGObject), no Electron, no pip, no virtualenv.
+
+Tested on Ubuntu with GNOME. Other Debian-based distros are untested.
 
 Each note is a small borderless window: drag the slim header to move, drag the
 edge to resize, type in the body. Text, bold/underline formatting, position,
@@ -12,6 +13,7 @@ size, color and always-on-top state are saved automatically.
 - `python3`
 - `python3-gi` (PyGObject)
 - `gir1.2-gtk-3.0` (GTK 3)
+- XWayland on Wayland sessions (needed for window-position restore)
 
 On Ubuntu these are usually preinstalled. `install.sh` checks them and asks
 before installing anything with `sudo apt-get`.
@@ -19,6 +21,8 @@ before installing anything with `sudo apt-get`.
 ## Install
 
 ```bash
+git clone https://github.com/<your-username>/stickynotes.git
+cd stickynotes
 ./install.sh
 ```
 
@@ -62,12 +66,9 @@ You can also run straight from the source tree without installing:
 | Show hidden notes again | Run it again from the app grid or launcher |
 | Quit everything | `Ctrl+Q` |
 
-Notes have rounded corners and sit on the desktop with transparent corners.
-Notes use the normal-size arrow, hand/pointer, I-beam and edge-resize cursors
-from your desktop theme (no cursor theme changes, no oversized cursors). The
-pointer shows a hand over header buttons, color swatches and the delete-bar
-buttons, while the text, resize and empty-header areas keep their own cursors.
-The text insertion caret is dark on light notes and light on the dark note.
+On composited desktops, notes have rounded, transparent corners and use your
+desktop theme's normal-size arrow, hand, I-beam and edge-resize cursors. The
+text caret adapts to light and dark notes.
 
 Notes reappear on the next launch — including any you hid with `Ctrl+W`.
 Deleting the last note leaves a fresh blank one in its place.
@@ -90,8 +91,7 @@ Autostart takes effect at the next login. `uninstall.sh` removes the entry too.
 | Corrupt-file backup | `notes.json.corrupt-<timestamp>` next to it |
 | Installed app | `~/.local/share/stickynotes-app` |
 | Menu entry | `~/.local/share/applications/stickynotes.desktop` |
-| Autostart toggled from the menu | `~/.config/autostart/stickynotes.desktop` |
-| Autostart created by `install.sh` | same file |
+| Autostart (menu toggle or `install.sh`) | `~/.config/autostart/stickynotes.desktop` |
 
 Saves are atomic (temp file + rename), so a crash leaves either the old or
 the new file, never a torn one. A corrupt file is moved aside, never
@@ -108,17 +108,13 @@ and `XDG_CONFIG_HOME` are honoured as usual.
 
 ## Logout and shutdown
 
-On GNOME logout/shutdown the session kills the app with `SIGTERM` (the user
-session's `app-gnome-*.scope` units have `KillSignal=15`), not by closing
-windows. The app handles `SIGTERM`, `SIGINT` and `SIGHUP` through the GLib main
-loop: it flushes the text buffer and live window geometry to disk, exits
-cleanly, and writes the same `notes.json` it would on `Ctrl+Q`.
+On logout or shutdown, pending text and geometry are saved before the app
+exits. The app handles `SIGTERM`, `SIGINT` and `SIGHUP` so recent edits are not
+lost.
 
-This was verified on this machine by checking `journalctl` for the logout
-events (systemd stopped the `app-gnome-*.scopes` at logout) and by reproducing
-the mechanism: running the app inside a `systemd-run --user --scope` unit and
-stopping the scope 150 ms after typing/moving still saved the pending keystrokes
-and position. See `stickynotes/app.py` (`_install_signal_handlers`).
+## Limitations
+
+- No undo/redo.
 
 ## Uninstall
 

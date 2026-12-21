@@ -1,0 +1,15 @@
+#!/bin/sh
+# Launcher for Sticky Notes.
+#
+# GDK_BACKEND is exported here as well as in stickynotes/__main__.py so the
+# X11 backend is chosen even before Python starts.  The package is run from
+# this source tree, so no installation is required to try it.
+set -eu
+
+root=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")/.." && pwd)
+
+GDK_BACKEND=x11
+PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}"
+export GDK_BACKEND PYTHONPATH
+
+exec python3 -m stickynotes "$@"

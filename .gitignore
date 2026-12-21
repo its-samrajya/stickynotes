@@ -1,0 +1,7 @@
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+# Stray temp files from atomic saves / editors
+.notes-*.tmp
+*.swp
